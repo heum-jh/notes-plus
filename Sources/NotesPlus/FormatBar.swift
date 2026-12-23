@@ -67,7 +67,18 @@ final class FormatBar {
         return keys.enumerated().map { index, key in BarItem(id: index, button: buttons.first { $0.icon == key }) }
     }
 
+    /// Where the user dragged the bar, unless that screen is gone; otherwise just above the caret.
+    static func origin(pinned: NSPoint?, caret: NSRect, screens: [NSRect]) -> NSPoint {
+        if let pinned, screens.contains(where: { $0.contains(pinned) }) { return pinned }
+        return NSPoint(x: caret.minX, y: caret.maxY + 6)
+    }
+
     static func selfTest() {
+        let screen = [NSRect(x: 0, y: 0, width: 100, height: 100)], caret = NSRect(x: 10, y: 20, width: 0, height: 16)
+        precondition(origin(pinned: nil, caret: caret, screens: screen) == NSPoint(x: 10, y: 42))
+        precondition(origin(pinned: NSPoint(x: 50, y: 50), caret: caret, screens: screen) == NSPoint(x: 50, y: 50))
+        precondition(origin(pinned: NSPoint(x: 500, y: 50), caret: caret, screens: screen) == NSPoint(x: 10, y: 42))
+
         func keys(_ layout: [String], _ hidden: Set<String> = []) -> [String] {
             items(layout: layout, hidden: hidden).map { $0.button?.icon ?? separatorKey }
         }
@@ -87,7 +98,15 @@ final class FormatBar {
 
     private let model = FormatBarModel()
 
-    private lazy var panel = FloatingPanel(FormatBarView(model: model) { [weak self] button in
+    private lazy var panel: FloatingPanel<FormatBarView> = FloatingPanel(FormatBarView(model: model, onDrag: { [weak self] delta in
+        guard let panel = self?.panel else { return }
+        let origin = NSPoint(x: panel.frame.minX + delta.width, y: panel.frame.minY + delta.height)
+        panel.setFrameOrigin(origin)
+        Settings.barPosition = origin
+    }, onReset: { [weak self] in
+        Settings.barPosition = nil
+        self?.update()
+    }) { [weak self] button in
         switch button.action {
         case .key(let code, let flags): NotesAX.pressKey(code, flags)
         case .menu(let menu, let titles): if !NotesAX.pressMenu(menu, titles) { NSSound.beep() }
@@ -127,7 +146,7 @@ final class FormatBar {
             attributes[.init("AXUnderline")] as? Int == 1 ? "underline" : nil,
             attributes[.init("AXStrikethrough")] as? Int == 1 ? "strikethrough" : nil,
         ].compactMap { $0 })
-        let origin = NSPoint(x: rect.minX, y: rect.maxY + 6)
+        let origin = Self.origin(pinned: Settings.barPosition, caret: rect, screens: NSScreen.screens.map(\.frame))
         panel.show(bottomLeft: origin)
         // The panel was sized before SwiftUI applied the new button set; size it again once it has.
         if hiddenChanged { DispatchQueue.main.async { [weak self] in self?.panel.show(bottomLeft: origin) } }
@@ -177,10 +196,20 @@ final class FormatBarModel {
 
 struct FormatBarView: View {
     let model: FormatBarModel
+    /// The drag handle is only shown on the real bar, not the settings preview.
+    var onDrag: ((CGSize) -> Void)?
+    var onReset: () -> Void = {}
     let onPress: (FormatBar.Button) -> Void
 
     var body: some View {
         HStack(spacing: 2) {
+            if let onDrag {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 16, height: 24)
+                    .overlay(DragHandle(onDrag: onDrag, onReset: onReset))
+                    .help("드래그해서 옮기기 · 더블클릭하면 다시 커서를 따라감")
+            }
             ForEach(FormatBar.items(layout: model.layout, hidden: model.hidden)) { item in
                 if let button = item.button {
                     SwiftUI.Button { onPress(button) } label: {
@@ -209,5 +238,38 @@ struct FormatBarView: View {
         }
         .padding(4)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// SwiftUI gestures measure relative to the window they would be moving, so the handle reads screen coordinates.
+private struct DragHandle: NSViewRepresentable {
+    let onDrag: (CGSize) -> Void
+    let onReset: () -> Void
+
+    func makeNSView(context: Context) -> HandleView { HandleView() }
+
+    func updateNSView(_ view: HandleView, context: Context) {
+        view.onDrag = onDrag
+        view.onReset = onReset
+    }
+
+    final class HandleView: NSView {
+        var onDrag: (CGSize) -> Void = { _ in }
+        var onReset: () -> Void = {}
+        private var last = NSPoint.zero
+
+        // The panel never becomes key, so the first click must already act.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            last = NSEvent.mouseLocation
+            if event.clickCount == 2 { onReset() }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            let now = NSEvent.mouseLocation
+            onDrag(CGSize(width: now.x - last.x, height: now.y - last.y))
+            last = now
+        }
     }
 }

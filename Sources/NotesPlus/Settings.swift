@@ -48,6 +48,12 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "barLayout") }
     }
 
+    /// Bottom-left corner the format bar was dragged to; nil while it follows the caret.
+    static var barPosition: NSPoint? {
+        get { UserDefaults.standard.string(forKey: "barPosition").map(NSPointFromString) }
+        set { UserDefaults.standard.set(newValue.map(NSStringFromPoint), forKey: "barPosition") }
+    }
+
     static func set(_ feature: Feature, _ on: Bool) {
         UserDefaults.standard.set(on, forKey: feature.rawValue)
     }
